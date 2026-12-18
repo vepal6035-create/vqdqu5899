@@ -321,7 +321,7 @@
 
   window.addEventListener('resize', resize);
   resize();
-  requestAnimationFrame(frame);
+  frame(performance.now());   // paint immediately, do not wait for the first rAF
 
   var btn = document.getElementById('on');
   btn.addEventListener('click', function () {
