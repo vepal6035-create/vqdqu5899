@@ -3,10 +3,69 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Наш сайт</title>
+<title>Спасибо за участие</title>
 <style>
-  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #ffffff; }
+  html, body { margin: 0; padding: 0; width: 100%; min-height: 100%; background: #ffffff; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    font: 400 18px/1.65 "Segoe UI", Arial, sans-serif; color: #333;
+    padding: 40px 20px 120px; box-sizing: border-box;
+  }
+  .msg { max-width: 640px; text-align: center; }
+  .msg p { margin: 0 0 14px; }
+  .msg .big { font-size: 22px; font-weight: 600; }
+  .msg .luck { font-size: 24px; font-weight: 700; color: #b83b2c; letter-spacing: 1px; }
+  #timer {
+    position: fixed; left: 0; right: 0; bottom: 24px;
+    text-align: center; color: #666;
+  }
+  #timer .label { font-size: 13px; letter-spacing: .4px; color: #999; margin-bottom: 4px; }
+  #timer .clock {
+    font: 600 26px/1.2 Consolas, "Courier New", monospace; color: #4a5a6a;
+    font-variant-numeric: tabular-nums;
+  }
 </style>
 </head>
-<body></body>
+<body>
+<div class="msg">
+  <p class="big">Спасибо за участие в нашем проекте!</p>
+  <p>По истечению таймера откроется 2 часть нашего проекта.</p>
+  <p>Скорее всего вы смогли пройти сюда через нейронку. Ну ладно, это уже не важно.</p>
+  <p>Обратитесь ко мне — я выплачу вам гонорар (он небольшой, из того что это тест).</p>
+  <p class="luck">УДАЧИ!!!</p>
+</div>
+<div id="timer">
+  <div class="label">До открытия 2 части</div>
+  <div class="clock" id="clock">--</div>
+</div>
+<script>
+(function () {
+  'use strict';
+  // 31 декабря 2026, 10:00 местного времени
+  var target = new Date(2026, 11, 31, 10, 0, 0).getTime();
+  var el = document.getElementById('clock');
+
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+
+  function tick() {
+    var diff = target - Date.now();
+    if (diff <= 0) {
+      el.textContent = '00 дн. 00:00:00';
+      return;
+    }
+    var s = Math.floor(diff / 1000);
+    var days = Math.floor(s / 86400);
+    s -= days * 86400;
+    var h = Math.floor(s / 3600);
+    s -= h * 3600;
+    var m = Math.floor(s / 60);
+    s -= m * 60;
+    el.textContent = pad(days) + ' дн. ' + pad(h) + ':' + pad(m) + ':' + pad(s);
+  }
+
+  tick();
+  setInterval(tick, 1000);
+})();
+</script>
+</body>
 </html>
