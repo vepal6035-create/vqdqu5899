@@ -17,134 +17,107 @@
   }
   #on:hover { transform: translate(-50%, -50%) scale(1.04); }
   #on.gone { opacity: 0; pointer-events: none; }
+  #dl {
+    position: fixed; left: 16px; bottom: 14px; z-index: 10;
+    font: 500 13px/1 "Segoe UI", Arial, sans-serif; letter-spacing: .3px;
+    color: #8a97a5; text-decoration: none; border-bottom: 1px dotted #c3ccd5;
+    opacity: .9; transition: color .2s ease;
+  }
+  #dl:hover { color: #5a7388; }
 </style>
 </head>
 <body>
 <canvas id="c" aria-hidden="true"></canvas>
 <button id="on" type="button">&#9654; Включить жужжание</button>
+<a id="dl" href="sound.mp3" download="sound.mp3">&#11015; sound.mp3</a>
 <script>
 (function () {
   'use strict';
-  var SEQ = 'kwwsv://yhsdo6035-fuhdwh.jlwkxe.lr/upyvb7224/';
-  var MORSE_TEXT = 'MORSE';
-  var MORSE = {
-    A: '.-', B: '-...', C: '-.-.', D: '-..', E: '.', F: '..-.', G: '--.', H: '....',
-    I: '..', J: '.---', K: '-.-', L: '.-..', M: '--', N: '-.', O: '---', P: '.--.',
-    Q: '--.-', R: '.-.', S: '...', T: '-', U: '..-', V: '...-', W: '.--', X: '-..-',
-    Y: '-.--', Z: '--..', '0': '-----', '1': '.----', '2': '..---', '3': '...--',
-    '4': '....-', '5': '.....', '6': '-....', '7': '--...', '8': '---..', '9': '----.'
-  };
+  // Plain text: characters of the address appear in order in the sound's waveform.
+  var SEQ = 'https://vepal6035-create.github.io/vqdqu5899/';
 
   var canvas = document.getElementById('c');
   var ctx2d = canvas.getContext('2d');
   var W = 0, H = 0, DPR = 1;
-  var hiddenLayer = null;      // offscreen: nearly invisible letters/digits/slashes/dots
-  var running = false;
+  var hiddenLayer = null;      // offscreen: nearly invisible chars, look closely
+  var env = null;              // envelope of sound.mp3 (0..1 per bucket)
+  var envPx = null;            // envelope resampled to screen pixels
+  var ENV_N = 6000;
 
-  // ---------- audio ----------
-  var actx = null, master = null, morseGain = null, analyser = null;
-  var timeData = null, freqData = null;
-  var UNIT = 0.035;            // one morse dot = 35 ms (very fast)
-  var scheduleTimer = 0, nextNoteTime = 0, queue = [];   // morse elements: {t, dur}
-  var currentElement = null;   // {end, kind} for visual indicator
+  var audio = new Audio('sound.mp3');
+  audio.preload = 'auto';
 
-  function buildMorseQueue() {
-    // endless: MORSE + long pause
-    var els = [];
-    var word = MORSE_TEXT;
-    for (var i = 0; i < word.length; i++) {
-      var code = MORSE[word.charAt(i)] || '';
-      for (var j = 0; j < code.length; j++) {
-        var ch = code.charAt(j);
-        els.push({ len: ch === '-' ? 3 : 1, gap: 1 });
+  var actx = null, analyser = null, timeData = null, freqData = null;
+
+  // ---------- envelope of the mp3: this is where the chars are drawn ----------
+  function buildEnvelope(buf) {
+    var ch = buf.getChannelData(0);
+    var n = ch.length;
+    var e = new Float32Array(ENV_N);
+    for (var i = 0; i < ENV_N; i++) {
+      var s0 = Math.floor(i * n / ENV_N);
+      var s1 = Math.max(s0 + 1, Math.floor((i + 1) * n / ENV_N));
+      var step = Math.max(1, Math.floor((s1 - s0) / 48));
+      var m = 0;
+      for (var s = s0; s < s1; s += step) {
+        var v = ch[s];
+        if (v < 0) v = -v;
+        if (v > m) m = v;
       }
-      els.push({ len: 0, gap: 3 });   // letter gap
+      e[i] = m;
     }
-    els.push({ len: 0, gap: 7 });     // word gap
-    return els;
+    return e;
   }
-  var MORSE_QUEUE = buildMorseQueue();
 
-  function scheduler() {
-    if (!actx) return;
-    var horizon = actx.currentTime + 0.25;
-    while (nextNoteTime < horizon) {
-      var el = MORSE_QUEUE[schedIdx];
-      schedIdx = (schedIdx + 1) % MORSE_QUEUE.length;
-      var t = Math.max(nextNoteTime, actx.currentTime + 0.02);
-      if (el.len > 0) {
-        var dur = el.len * UNIT;
-        morseGain.gain.cancelScheduledValues(t);
-        morseGain.gain.setValueAtTime(0.16, t);
-        morseGain.gain.linearRampToValueAtTime(1.0, t + 0.004);
-        morseGain.gain.setValueAtTime(1.0, t + dur - 0.004);
-        morseGain.gain.linearRampToValueAtTime(0.16, t + dur);
-        queue.push({ t: t, dur: dur, kind: el.len === 1 ? 'dot' : 'dash' });
-        if (queue.length > 80) queue.shift();
-      }
-      nextNoteTime = t + (el.len + el.gap) * UNIT;
+  function loadEnvelope() {
+    fetch('sound.mp3', { cache: 'no-store' })
+      .then(function (r) { return r.arrayBuffer(); })
+      .then(function (ab) {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        var tmp = new AC();
+        return tmp.decodeAudioData(ab).then(function (buf) {
+          env = buildEnvelope(buf);
+          buildEnvPx();
+          try { tmp.close(); } catch (e) {}
+        });
+      })
+      .catch(function () { /* envelope stays null, page still works */ });
+  }
+
+  function buildEnvPx() {
+    if (!env) { envPx = null; return; }
+    var w = Math.max(2, Math.round(W));
+    var arr = new Float32Array(w);
+    for (var x = 0; x < w; x++) {
+      var s0 = Math.floor(x * env.length / w);
+      var s1 = Math.max(s0 + 1, Math.floor((x + 1) * env.length / w));
+      var m = 0;
+      for (var i = s0; i < s1; i++) if (env[i] > m) m = env[i];
+      arr[x] = m;
     }
+    envPx = arr;
   }
-  var schedIdx = 0;
 
+  // ---------- audio: the mp3 itself, wired to the analyser ----------
   function startAudio() {
-    if (actx) return;
-    var AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    actx = new AC();
-    master = actx.createGain();
-    master.gain.value = 0.0001;
-    analyser = actx.createAnalyser();
-    analyser.fftSize = 512;
-    analyser.smoothingTimeConstant = 0.75;
-    timeData = new Uint8Array(analyser.fftSize);
-    freqData = new Uint8Array(analyser.frequencyBinCount);
-    master.connect(analyser);
-    analyser.connect(actx.destination);
-
-    // buzzing: two detuned saws + a square, lowpassed, amplitude-pulsed like an insect
-    var filter = actx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 900;
-    filter.Q.value = 1.2;
-    filter.connect(master);
-
-    var amGain = actx.createGain();
-    amGain.gain.value = 0.62;
-    amGain.connect(filter);
-
-    morseGain = actx.createGain();
-    morseGain.gain.value = 0.16;    // buzz stays audible between morse elements
-    morseGain.connect(amGain);
-
-    function osc(type, freq, gain) {
-      var o = actx.createOscillator();
-      o.type = type;
-      o.frequency.value = freq;
-      var g = actx.createGain();
-      g.gain.value = gain;
-      o.connect(g);
-      g.connect(morseGain);
-      o.start();
-      return o;
+    if (!actx) {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        actx = new AC();
+        var src = actx.createMediaElementSource(audio);
+        analyser = actx.createAnalyser();
+        analyser.fftSize = 512;
+        analyser.smoothingTimeConstant = 0.75;
+        timeData = new Uint8Array(analyser.fftSize);
+        freqData = new Uint8Array(analyser.frequencyBinCount);
+        src.connect(analyser);
+        analyser.connect(actx.destination);
+      }
     }
-    osc('sawtooth', 117, 0.5);
-    osc('sawtooth', 123.5, 0.5);
-    osc('square', 246, 0.14);
-
-    // slow pulse of the buzz (5.5 Hz) — the "жужжание" beating
-    var lfo = actx.createOscillator();
-    lfo.type = 'sine';
-    lfo.frequency.value = 5.5;
-    var lfoGain = actx.createGain();
-    lfoGain.gain.value = 0.30;
-    lfo.connect(lfoGain);
-    lfoGain.connect(amGain.gain);
-    lfo.start();
-
-    master.gain.linearRampToValueAtTime(0.34, actx.currentTime + 0.6);
-    nextNoteTime = actx.currentTime + 0.4;
-    scheduleTimer = setInterval(scheduler, 40);
+    if (actx && actx.state === 'suspended') actx.resume();
+    var p = audio.play();
+    if (p && p.catch) p.catch(function () {});
   }
 
   // ---------- visuals ----------
@@ -158,7 +131,7 @@
     };
   }
 
-  // Characters of SEQ laid over the whole screen; almost invisible at a glance,
+  // Chars of SEQ laid over the whole screen; almost invisible at a glance,
   // but if you LOOK at the buzzing instead of listening — you read them.
   function buildHidden() {
     var c = document.createElement('canvas');
@@ -189,49 +162,72 @@
     return c;
   }
 
-  function drawWave(g, t) {
-    var band = { top: H * 0.32, bot: H * 0.62 };
-    var mid = (band.top + band.bot) / 1;
-    mid = (band.top + band.bot) / 2;
-    var amp = (band.bot - band.top) * 0.40;
-    g.lineWidth = 2;
-    g.strokeStyle = 'rgba(90, 115, 140, 0.85)';
-    g.beginPath();
-    var live = analyser && running;
-    if (live) analyser.getByteTimeDomainData(timeData);
-    var N = 360;
-    for (var i = 0; i <= N; i++) {
-      var x = (i / N) * W;
-      var v;
-      if (live) {
-        v = (timeData[Math.floor(i / N * timeData.length)] - 128) / 128;
-      } else {
-        var ph = i / N * Math.PI * 2;
-        v = Math.sin(ph * 6 + t * 9) * 0.55 + Math.sin(ph * 13 - t * 14) * 0.3 + Math.sin(ph * 29 + t * 3) * 0.15;
+  // The waveform of sound.mp3 stretched over the screen: look at the jumps
+  // and the characters read out, in order.
+  function drawEnvelope(g) {
+    if (!envPx) return;
+    var mid = H * 0.47;
+    var amp = Math.min(H * 0.20, 190);
+    var dur = audio.duration;
+    var play = (dur && isFinite(dur)) ? audio.currentTime / dur : 0;
+    if (play > 1) play = 1;
+    var px = play * W;
+
+    function tracePath() {
+      g.beginPath();
+      for (var i = 0; i < envPx.length; i++) {
+        var y = mid - envPx[i] * amp;
+        if (i === 0) g.moveTo(i, y); else g.lineTo(i, y);
       }
-      var y = mid - v * amp;
-      if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      for (var j = envPx.length - 1; j >= 0; j--) {
+        g.lineTo(j, mid + envPx[j] * amp);
+      }
+      g.closePath();
     }
-    g.stroke();
-    // faint mirror
-    g.strokeStyle = 'rgba(90, 115, 140, 0.18)';
-    g.lineWidth = 1;
+
+    // whole waveform, faint
+    tracePath();
+    g.fillStyle = 'rgba(90, 115, 140, 0.30)';
+    g.fill();
+
+    // already played part, brighter
+    if (px > 1) {
+      g.save();
+      g.beginPath();
+      g.rect(0, 0, px, H);
+      g.clip();
+      tracePath();
+      g.fillStyle = 'rgba(74, 100, 126, 0.60)';
+      g.fill();
+      g.restore();
+    }
+
+    // top edge outline so the shapes read clearly
     g.beginPath();
-    for (var i2 = 0; i2 <= N; i2++) {
-      var x2 = (i2 / N) * W;
-      var ph2 = i2 / N * Math.PI * 2;
-      var v2 = Math.sin(ph2 * 6 + t * 9) * 0.55 + Math.sin(ph2 * 13 - t * 14) * 0.3;
-      var y2 = mid + v2 * amp * 0.6;
-      if (i2 === 0) g.moveTo(x2, y2); else g.lineTo(x2, y2);
+    for (var i2 = 0; i2 < envPx.length; i2++) {
+      var yy = mid - envPx[i2] * amp;
+      if (i2 === 0) g.moveTo(i2, yy); else g.lineTo(i2, yy);
     }
+    g.strokeStyle = 'rgba(56, 82, 108, 0.70)';
+    g.lineWidth = 1.4;
     g.stroke();
+
+    // playhead
+    if (px > 0 && play < 1) {
+      g.strokeStyle = 'rgba(184, 59, 44, 0.9)';
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(px, mid - amp - 26);
+      g.lineTo(px, mid + amp + 26);
+      g.stroke();
+    }
   }
 
-  function drawSpectrum(g, t) {
-    var baseY = H * 0.86;
+  function drawSpectrum(g) {
+    var baseY = H * 0.90;
     var bars = 72;
     var bw = W / bars;
-    var live = analyser && running;
+    var live = analyser && !audio.paused;
     if (live) analyser.getByteFrequencyData(freqData);
     for (var i = 0; i < bars; i++) {
       var val;
@@ -239,72 +235,43 @@
         var fi = Math.floor(Math.pow(i / bars, 1.6) * (freqData.length - 1));
         val = freqData[fi] / 255;
       } else {
-        val = (Math.sin(i * 0.7 + t * 7) * 0.5 + 0.5) * 0.35 * (1 - i / bars) + 0.04;
+        val = 0.02 + 0.03 * Math.abs(Math.sin(i * 1.7));
       }
-      var h = Math.max(2, val * H * 0.16);
-      g.fillStyle = 'rgba(90, 115, 140, ' + (0.25 + val * 0.5) + ')';
+      var h = Math.max(2, val * H * 0.13);
+      g.fillStyle = 'rgba(90, 115, 140, ' + (0.22 + val * 0.5) + ')';
       g.fillRect(i * bw + 1, baseY - h, bw - 2, h);
     }
     g.fillStyle = 'rgba(90, 115, 140, 0.25)';
     g.fillRect(0, baseY, W, 1);
   }
 
-  // fast morse made visible: ticker of dots/dashes + flashing key
-  function drawMorse(t) {
-    if (!actx) return;
-    var now = actx.currentTime;
-    // drop expired, find current
-    var current = null;
-    var items = [];
-    for (var i = 0; i < queue.length; i++) {
-      var e = queue[i];
-      if (e.t + e.dur < now - 0.4) continue;
-      if (e.t <= now && now <= e.t + e.dur) current = e;
-      items.push(e);
+  function drawLevel(g) {
+    // small live level dot while the buzz plays
+    var on = analyser && !audio.paused;
+    if (on) analyser.getByteTimeDomainData(timeData);
+    var lvl = 0;
+    if (on) {
+      for (var i = 0; i < timeData.length; i += 4) {
+        var d = Math.abs(timeData[i] - 128);
+        if (d > lvl) lvl = d;
+      }
+      lvl = lvl / 128;
     }
-    // ticker: recent elements as tiny glyphs, left to right
-    var x = 18, y = 26;
-    g.save();
-    g.font = 'bold 13px Consolas, "Courier New", monospace';
-    g.textAlign = 'left';
-    g.textBaseline = 'middle';
-    for (var j = Math.max(0, items.length - 46); j < items.length; j++) {
-      var el = items[j];
-      var age = now - el.t;
-      var alpha = age < 0 ? 0.15 : Math.max(0.12, 0.75 - age * 0.9);
-      g.globalAlpha = alpha;
-      g.fillStyle = '#5a7388';
-      g.fillText(el.kind === 'dot' ? '.' : '\u2013', x, y);
-      x += el.kind === 'dot' ? 9 : 15;
-      if (x > W - 40) break;
-    }
-    g.globalAlpha = 1;
-    // key indicator
-    if (current) {
-      g.fillStyle = 'rgba(184, 59, 44, 0.85)';
-      g.beginPath();
-      g.arc(W - 24, 24, 7, 0, Math.PI * 2);
-      g.fill();
-    } else {
-      g.strokeStyle = 'rgba(90, 115, 140, 0.3)';
-      g.lineWidth = 1;
-      g.beginPath();
-      g.arc(W - 24, 24, 7, 0, Math.PI * 2);
-      g.stroke();
-    }
-    g.restore();
+    g.fillStyle = on ? 'rgba(184, 59, 44, ' + (0.35 + lvl * 0.6) + ')' : 'rgba(90, 115, 140, 0.3)';
+    g.beginPath();
+    g.arc(W - 24, 24, 6 + (on ? lvl * 5 : 0), 0, Math.PI * 2);
+    g.fill();
   }
 
   function frame(now) {
-    var t = now / 1000;
     ctx2d.setTransform(DPR, 0, 0, DPR, 0, 0);
     ctx2d.fillStyle = '#fdfdfc';
     ctx2d.fillRect(0, 0, W, H);
-    // hidden letters first (they sit under the trace)
+    // hidden chars first (they sit under the waveform)
     ctx2d.drawImage(hiddenLayer, 0, 0, W, H);
-    drawWave(ctx2d, t);
-    drawSpectrum(ctx2d, t);
-    drawMorse(t);
+    drawEnvelope(ctx2d);
+    drawSpectrum(ctx2d);
+    drawLevel(ctx2d);
     requestAnimationFrame(frame);
   }
 
@@ -317,20 +284,25 @@
     canvas.style.width = W + 'px';
     canvas.style.height = H + 'px';
     hiddenLayer = buildHidden();
+    buildEnvPx();
   }
 
   window.addEventListener('resize', resize);
   resize();
   frame(performance.now());   // paint immediately, do not wait for the first rAF
+  loadEnvelope();
 
   var btn = document.getElementById('on');
   btn.addEventListener('click', function () {
-    if (!running) {
-      running = true;
-      startAudio();
-      if (actx && actx.state === 'suspended') actx.resume();
-      btn.classList.add('gone');
-    }
+    startAudio();
+    btn.classList.add('gone');
+  });
+  audio.addEventListener('ended', function () {
+    btn.textContent = '\u25B6 \u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C';
+    btn.classList.remove('gone');
+  });
+  audio.addEventListener('error', function () {
+    btn.textContent = '\u26A0 sound.mp3 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u043B\u0441\u044F';
   });
 })();
 </script>
